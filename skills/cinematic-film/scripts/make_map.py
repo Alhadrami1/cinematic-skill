@@ -46,7 +46,10 @@ def load(src, cache):
                 p.write_bytes(r.read())
             print(f"downloaded {src} -> {p}")
         return json.loads(p.read_text())
-    return json.loads(pathlib.Path(src).read_text())
+    path = pathlib.Path(src)
+    if not path.is_absolute() and not path.exists():
+        path = cache.parent.parent / src            # a local source is relative to the project folder
+    return json.loads(path.read_text())
 
 
 def name_of(props):

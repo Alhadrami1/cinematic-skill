@@ -50,6 +50,30 @@ FONT_ROLES = {
     "labelm": [("Avenir Next", 700), ("Montserrat", 600), ("Helvetica Neue", 500), ("Arial", 400), ("DejaVu Sans", 400)],
 }
 
+# Arabic (and other right-to-left) text: each role gets a face with Arabic glyphs, drawn through skia's
+# paragraph shaper so letters join and runs read right to left. get_fonts.py --arabic fetches them into
+# <project>/fonts/ar_<role>.ttf; system faces are tried after that.
+AR_FONT_ROLES = {
+    "serif": [("Noto Naskh Arabic", 700), ("Amiri", 700), ("Geeza Pro", 700)],
+    "mono": [("Noto Kufi Arabic", 700), ("Noto Sans Arabic", 700), ("Geeza Pro", 700)],
+    "hand": [("Noto Naskh Arabic", 400), ("Amiri", 400), ("Geeza Pro", 400)],
+    "cond": [("Noto Kufi Arabic", 900), ("Noto Sans Arabic", 900), ("Geeza Pro", 700)],
+    "label": [("Noto Kufi Arabic", 700), ("Noto Sans Arabic", 700), ("Geeza Pro", 700)],
+    "labelm": [("Noto Kufi Arabic", 400), ("Noto Sans Arabic", 400), ("Geeza Pro", 400)],
+}
+RTL_RE = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]")
+
+
+def is_rtl(text):
+    """True when the text holds Hebrew or Arabic script and must be shaped right to left."""
+    return bool(RTL_RE.search(text or ""))
+
+
+def letters(text):
+    """Letters only, in any script (timing goes by letter share of a line)."""
+    return re.sub(r"[\W\d_]", "", text or "")
+
+
 # Looks: the board under everything plus the film finish. A scene picks one with Film(look=...).
 LOOKS = {
     # evidence wall: dark cork, warm grade (true stories, history, crime)
@@ -156,7 +180,7 @@ class Doc:
         """When `word` is spoken in line i, by its letter share of the line (pauses spread evenly).
         Search the SPOKEN text: "1929" is spoken "nineteen twenty-nine", so ask for "nineteen"."""
         vo = self.seg[i]["vo"]
-        letters = re.sub(r"[^a-z]", "", vo.lower())
+        n_letters = len(letters(vo))
         idx, start = -1, 0
         for _ in range(nth + 1):
             idx = vo.lower().find(word.lower(), start); start = idx + 1
@@ -164,8 +188,8 @@ class Doc:
                 break
         if idx < 0:
             raise ValueError(f"{word!r} (occurrence {nth}) is not in the spoken text of line {i}: {vo!r}")
-        before = len(re.sub(r"[^a-z]", "", vo[:idx].lower()))
-        return self.L(i) + (self.E(i) - self.L(i)) * before / max(1, len(letters)) + 0.04
+        before = len(letters(vo[:idx]))
+        return self.L(i) + (self.E(i) - self.L(i)) * before / max(1, n_letters) + 0.04
 
     def on(self, pr, fx, fy):
         """World point at a fractional position (0..1, 0..1) inside a print's image area."""
@@ -227,6 +251,24 @@ class Res:
             self.imgs["wear"] = skia.Image.fromarray(arr, colorType=skia.ColorType.kRGBA_8888_ColorType)
         return self.imgs["wear"]
 
+    def paragraph(self, text, name, size, rgb=(0, 0, 0), a=1.0):
+        """A shaped single-line paragraph (bidi, joining, ligatures) in role `name`'s Arabic face,
+        falling back to its Latin face for Latin runs. Returns (paragraph, width, baseline)."""
+        key = "_fc_" + name
+        if key not in self.cache:
+            fp = skia.textlayout_TypefaceFontProvider()
+            fp.registerTypeface(self.typeface("ar_" + name), "AR")
+            fp.registerTypeface(self.typeface(name), "LAT")
+            fc = skia.textlayout_FontCollection(); fc.setDefaultFontManager(fp)
+            self.cache[key] = (fc, fp)                       # keep the provider alive with the collection
+        ts = skia.textlayout_TextStyle(); ts.setFontFamilies(["AR", "LAT"]); ts.setFontSize(size)
+        ts.setForegroundPaint(paint(rgb, a))
+        ps = skia.textlayout_ParagraphStyle(); ps.setTextStyle(ts)
+        b = skia.textlayout_ParagraphBuilder(ps, self.cache[key][0], skia.Unicode())
+        b.pushStyle(ts); b.addText("\u200f" + text)       # RLM: the line reads right to left
+        pg = b.Build(); pg.layout(1e7)
+        return pg, pg.LongestLine, pg.AlphabeticBaseline
+
     def font(self, name, size):
         f = skia.Font(self.typeface(name), size)
         f.setSubpixel(True); f.setEdging(skia.Font.Edging.kAntiAlias)
@@ -234,7 +276,8 @@ class Res:
 
 
 def resolve_typeface(role, fonts_dir=None):
-    """(typeface, description) for a font role: project override file, then the candidates, then the default."""
+    """(typeface, description) for a font role: project override file, then the candidates, then the default.
+    Roles named ar_<role> are the Arabic faces for that role (AR_FONT_ROLES)."""
     if fonts_dir:
         for ext in (".ttf", ".otf"):
             p = pathlib.Path(fonts_dir) / f"{role}{ext}"
@@ -243,12 +286,13 @@ def resolve_typeface(role, fonts_dir=None):
                 if tf:
                     return tf, f"{p.name} (project file)"
     mgr = skia.FontMgr.RefDefault()
-    for fam, weight in FONT_ROLES.get(role, []):
+    roles = AR_FONT_ROLES.get(role[3:], []) if role.startswith("ar_") else FONT_ROLES.get(role, [])
+    for fam, weight in roles:
         tf = mgr.matchFamilyStyle(fam, skia.FontStyle(weight, 5, skia.FontStyle.kUpright_Slant))
         if tf is not None and tf.getFamilyName().lower() == fam.lower():
             return tf, f"{fam} {weight}"
     tf = mgr.legacyMakeTypeface("", skia.FontStyle.Bold() if role in ("cond", "label", "mono") else skia.FontStyle.Normal())
-    return tf, f"system default ({tf.getFamilyName() if tf else '?'}): install one of {[f for f, _ in FONT_ROLES.get(role, [])][:3]}"
+    return tf, f"system default ({tf.getFamilyName() if tf else '?'}): install one of {[f for f, _ in roles][:3]}"
 
 
 SAMPLING = skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear)
@@ -269,7 +313,20 @@ def paint(rgb=(0, 0, 0), a=1.0, stroke=None, blur=None, aa=True):
 
 
 def draw_text(c, res, text, x, y, size, font="serif", rgb=CREAM, a=1.0, track=0.0, align="left", reveal=None):
-    """Draw text with letter tracking (em fraction). reveal=n draws only the first n characters."""
+    """Draw text with letter tracking (em fraction). reveal=n draws only the first n characters.
+    Right-to-left text is shaped as a whole (no tracking) and reveals from its right edge."""
+    if is_rtl(text):
+        pg, total, base = res.paragraph(text, font, size, rgb, a)
+        x0 = x - total / 2 if align == "center" else x - total if align == "right" else x
+        frac = 1.0 if reveal is None else clamp(reveal / max(1, len(text)))
+        if frac <= 0:
+            return total
+        if frac < 1:
+            c.save(); c.clipRect(skia.Rect.MakeLTRB(x0 + total * (1 - frac), y - size * 2, x0 + total + size, y + size))
+        pg.paint(c, x0, y - base)
+        if frac < 1:
+            c.restore()
+        return total
     f = res.font(font, size)
     widths = f.getWidths(f.textToGlyphs(text))
     gap = track * size
@@ -287,6 +344,8 @@ def draw_text(c, res, text, x, y, size, font="serif", rgb=CREAM, a=1.0, track=0.
 
 
 def text_width(res, text, size, font="serif", track=0.0):
+    if is_rtl(text):
+        return res.paragraph(text, font, size)[1]
     f = res.font(font, size)
     return sum(f.getWidths(f.textToGlyphs(text))) + track * size * (len(text) - 1)
 
@@ -421,15 +480,16 @@ def draw_pin(c, x, y, r=34, rgb=(176, 30, 26), a=1.0):
 
 
 def draw_label(c, res, text, x, y, a=1.0, size=128, rot=0.0, reveal=1.0, rgb=(176, 24, 20), text_rgb=(250, 246, 238)):
-    """Name label: a colour bar with condensed caps; the bar wipes in left to right."""
+    """Name label: a colour bar with condensed caps; the bar wipes in left to right (right to left for Arabic)."""
     tw = text_width(res, text, size, "cond", 0.06)
     pad = size * 0.45
     W, H = tw + 2 * pad, size * 1.25
     c.save(); c.translate(x, y); c.rotate(rot)
     u = ease_out_cubic(clamp(reveal))
-    c.drawRect(skia.Rect.MakeXYWH(-W / 2 + 8, 12, W * u, H), paint((0, 0, 0), 0.45 * a, blur=10))
-    c.drawRect(skia.Rect.MakeXYWH(-W / 2, 0, W * u, H), paint(rgb, a))
-    c.save(); c.clipRect(skia.Rect.MakeXYWH(-W / 2, 0, W * u, H))
+    x0 = W / 2 - W * u if is_rtl(text) else -W / 2           # Arabic wipes in from the right
+    c.drawRect(skia.Rect.MakeXYWH(x0 + 8, 12, W * u, H), paint((0, 0, 0), 0.45 * a, blur=10))
+    c.drawRect(skia.Rect.MakeXYWH(x0, 0, W * u, H), paint(rgb, a))
+    c.save(); c.clipRect(skia.Rect.MakeXYWH(x0, 0, W * u, H))
     draw_text(c, res, text, 0, H * 0.8, size, "cond", text_rgb, a, 0.06, "center")
     c.restore(); c.restore()
 
@@ -798,9 +858,10 @@ class Counter(Item):
     z = 70
 
     def __init__(self, x, y, size, value, t_in, dur=1.3, prefix="", suffix="", caption=None, rgb=WHITE, t_out=None,
-                 font="cond", start=0, sfx=True):
+                 font="cond", start=0, arabic_digits=False, group=True, sfx=True):
         super().__init__(t_in, t_out, None, sfx)
         self.x, self.y, self.size, self.value, self.dur = x, y, size, value, dur
+        self.arabic_digits, self.group = arabic_digits, group and not arabic_digits   # a year reads 1979, not 1,979
         self.prefix, self.suffix, self.caption, self.rgb, self.font, self.start = prefix, suffix, caption, rgb, font, start
 
     def bounds(self, res):
@@ -816,7 +877,10 @@ class Counter(Item):
             return
         u = ease_out_cubic(ramp(t, self.t_in, self.dur))
         v = int(round(self.start + (self.value - self.start) * u))
-        txt = f"{self.prefix}{v:,}{self.suffix}"
+        num = f"{v:,}" if self.group else str(v)
+        if self.arabic_digits:
+            num = num.translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+        txt = f"{self.prefix}{num}{self.suffix}"
         c.saveLayerAlpha(None, 255)
         tw = draw_text(c, res, txt, self.x, self.y, self.size, self.font, self.rgb, a, 0.03, "center")
         wp = skia.Paint(); wp.setBlendMode(skia.BlendMode.kDstOut)
@@ -952,18 +1016,20 @@ class Card(Item):
         c.save(); c.translate(0, 26); c.drawRRect(rr, paint((0, 0, 0), 0.3 * a, blur=40)); c.restore()
         c.drawRRect(rr, paint(self.rgb, a))
         pad = W * 0.08
+        rtl = is_rtl(self.title + "".join(self.lines))          # Arabic cards read from the right edge
+        tx, align = (W / 2 - pad, "right") if rtl else (-W / 2 + pad, "left")
         if self.accent:
             c.save(); c.clipRRect(rr, skia.ClipOp.kIntersect, True)
-            c.drawRect(skia.Rect.MakeXYWH(-W / 2, -H / 2, W * 0.035, H), paint(self.accent, a))
+            c.drawRect(skia.Rect.MakeXYWH(W / 2 - W * 0.035 if rtl else -W / 2, -H / 2, W * 0.035, H), paint(self.accent, a))
             c.restore()
         y = -H / 2 + pad + self.ts * 0.85
         if self.title:
-            draw_text(c, res, self.title, -W / 2 + pad, y, self.ts, "label", self.text_rgb, a, 0.0)
+            draw_text(c, res, self.title, tx, y, self.ts, "label", self.text_rgb, a, 0.0, align)
             y += self.ts * 0.55
         for i, ln in enumerate(self.lines):
             la = a * ramp(t, self.t_in + 0.25 + 0.12 * i, 0.3)
             y += self.bs * 1.45
-            draw_text(c, res, ln, -W / 2 + pad, y, self.bs, "labelm", self.text_rgb, la * 0.85, 0.0)
+            draw_text(c, res, ln, tx, y, self.bs, "labelm", self.text_rgb, la * 0.85, 0.0, align)
         c.restore()
 
 

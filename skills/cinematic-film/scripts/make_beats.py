@@ -20,6 +20,7 @@ import pathlib
 import re
 
 LPS = 14.5
+LPS_RTL = 11.0   # Arabic and Hebrew write few vowels, so fewer letters per spoken second
 
 
 def mmss(s):
@@ -43,7 +44,7 @@ def main():
         if i in timing:
             start, dur = timing[i]["start"], timing[i]["duration"]
         else:
-            dur = len(re.sub(r"[^A-Za-z]", "", l["spoken"])) / LPS
+            dur = len(re.sub(r"[\W\d_]", "", l["spoken"])) / (LPS_RTL if re.search(r"[\u0590-\u08ff]", l["spoken"]) else LPS)
             start = cursor
             cursor += dur + l.get("gap_after", 0.45)
         typed = l.get("typed", "") or "--"
