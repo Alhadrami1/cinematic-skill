@@ -17,7 +17,7 @@ credit and licence yourself from the archive's record page (Library of Congress,
 
 Search tips: Commons search matches file names and descriptions, so search the archive's words
 ("first flight", "Kitty Hawk 1903"), then open the category of a good hit to see its siblings.
-Large originals are fetched as 3200 px renders, which is more than a print on screen ever needs.
+Large originals are fetched as 3840 px renders (a standard Wikimedia thumbnail width), which is more than a print on screen ever needs.
 """
 import argparse
 import html
@@ -62,7 +62,7 @@ def info(page):
             "desc": g("ImageDescription")[:160]}
 
 
-IIPROP = dict(prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=3200)
+IIPROP = dict(prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=3840)   # a standard Wikimedia thumbnail width; others are refused (HTTP 429)
 
 
 def show(pages):
@@ -83,6 +83,20 @@ def cmd_category(a):
     show((r.get("query") or {}).get("pages", []))
 
 
+def thumb_url(orig, width):
+    """Commons render of an upload at a standard width: .../commons/a/ab/F.jpg -> .../commons/thumb/a/ab/F.jpg/1280px-F.jpg.
+    Wikimedia throttles originals from shared cloud addresses and serves only standard widths
+    (https://w.wiki/GHai), so 1280 is the fallback that still reads sharp on a 1080p print."""
+    u = urllib.parse.urlparse(orig)
+    parts = u.path.split("/")
+    if "commons" not in parts:
+        return None
+    i = parts.index("commons")
+    name = parts[-1]
+    path = "/".join(parts[:i + 1] + ["thumb"] + parts[i + 1:] + [f"{width}px-{name}"])
+    return f"{u.scheme}://{u.netloc}{path}"
+
+
 def download(url, dst):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     for attempt in range(4):
@@ -101,38 +115,48 @@ def cmd_get(a):
     dst_dir = proj / "assets" / "photos"; dst_dir.mkdir(parents=True, exist_ok=True)
     refused = 0
     for p in spec["photos"]:
-        have = bool(p.get("file")) and (dst_dir / p["file"]).exists()
-        if have and not a.force and (p.get("license") or not p.get("commons")):
-            continue                     # downloaded and credited (or a local/url file the user credits by hand)
-        if p.get("commons"):
-            title = p["commons"] if p["commons"].startswith("File:") else "File:" + p["commons"]
-            pages = (api(action="query", titles=title, **IIPROP).get("query") or {}).get("pages", [])
-            if not pages or pages[0].get("missing"):
-                print(f"{p['id']}: {title} not found on Commons"); refused += 1; continue
-            d = info(pages[0])
-            ok = bool(FREE.search(d["license"] or ""))
-            if not ok and not a.allow_nonfree:
-                print(f"{p['id']}: REFUSED, licence {d['license']!r} is not free ({d['source']})"); refused += 1; continue
-            url = d["thumb"] if d["thumb"] and (d["w"] or 0) > 3200 and "svg" not in (d["mime"] or "") else d["url"]
-            if "svg" in (d["mime"] or ""):
-                url = d["thumb"]
-            ext = pathlib.Path(urllib.parse.urlparse(url).path).suffix.lower() or ".jpg"
-            fname = p["file"] if have and not a.force else f"{p['id']}_{re.sub(r'[^A-Za-z0-9]+', '_', title[5:].rsplit('.', 1)[0])[:48]}{ext}"
-            if not have or a.force:
-                download(url, dst_dir / fname)   # an existing file only gets its credit and licence filled in
-            p.update(file=fname, source=d["source"], credit=p.get("credit") or d["credit"], license=d["license"],
-                     license_url=d["license_url"], date=d["date"], license_ok=ok)
-            print(f"{p['id']}: {fname}  [{d['license']}]  {p['credit'][:50]}")
-            time.sleep(0.5)
-        elif p.get("url"):
-            ext = pathlib.Path(urllib.parse.urlparse(p["url"]).path).suffix.lower() or ".jpg"
-            fname = f"{p['id']}{ext}"
-            download(p["url"], dst_dir / fname)
-            p["file"] = fname
-            p.setdefault("license_ok", bool(FREE.search(p.get("license", ""))))
-            print(f"{p['id']}: {fname}  [{p.get('license') or 'LICENCE NOT RECORDED'}]")
-        else:
-            print(f"{p['id']}: no 'commons' or 'url' and no file in assets/photos/; add one")
+        try:
+            have = bool(p.get("file")) and (dst_dir / p["file"]).exists()
+            if have and not a.force and (p.get("license") or not p.get("commons")):
+                continue                     # downloaded and credited (or a local/url file the user credits by hand)
+            if p.get("commons"):
+                title = p["commons"] if p["commons"].startswith("File:") else "File:" + p["commons"]
+                pages = (api(action="query", titles=title, **IIPROP).get("query") or {}).get("pages", [])
+                if not pages or pages[0].get("missing"):
+                    print(f"{p['id']}: {title} not found on Commons"); refused += 1; continue
+                d = info(pages[0])
+                ok = bool(FREE.search(d["license"] or ""))
+                if not ok and not a.allow_nonfree:
+                    print(f"{p['id']}: REFUSED, licence {d['license']!r} is not free ({d['source']})"); refused += 1; continue
+                url = d["thumb"] if d["thumb"] and (d["w"] or 0) > 3840 and "svg" not in (d["mime"] or "") else d["url"]
+                if "svg" in (d["mime"] or ""):
+                    url = d["thumb"]
+                ext = pathlib.Path(urllib.parse.urlparse(url).path).suffix.lower() or ".jpg"
+                fname = p["file"] if have and not a.force else f"{p['id']}_{re.sub(r'[^A-Za-z0-9]+', '_', title[5:].rsplit('.', 1)[0])[:48]}{ext}"
+                if not have or a.force:          # an existing file only gets its credit and licence filled in
+                    try:
+                        download(url, dst_dir / fname)
+                    except urllib.error.HTTPError as e:
+                        small = thumb_url(d["url"], 1280)
+                        if e.code != 429 or not small or "svg" in (d["mime"] or "") or (d["w"] or 0) <= 1280:
+                            raise
+                        print(f"{p['id']}: full size refused (HTTP 429), taking the 1280 px render")
+                        download(small, dst_dir / fname)
+                p.update(file=fname, source=d["source"], credit=p.get("credit") or d["credit"], license=d["license"],
+                         license_url=d["license_url"], date=d["date"], license_ok=ok)
+                print(f"{p['id']}: {fname}  [{d['license']}]  {p['credit'][:50]}")
+                time.sleep(0.5)
+            elif p.get("url"):
+                ext = pathlib.Path(urllib.parse.urlparse(p["url"]).path).suffix.lower() or ".jpg"
+                fname = f"{p['id']}{ext}"
+                download(p["url"], dst_dir / fname)
+                p["file"] = fname
+                p.setdefault("license_ok", bool(FREE.search(p.get("license", ""))))
+                print(f"{p['id']}: {fname}  [{p.get('license') or 'LICENCE NOT RECORDED'}]")
+            else:
+                print(f"{p['id']}: no 'commons' or 'url' and no file in assets/photos/; add one")
+        except urllib.error.URLError as e:    # keep going: one refused image must not lose the others' credits
+            print(f"{p['id']}: download failed ({getattr(e, 'code', None) or e.reason}); run get again later"); refused += 1
     (proj / "photos.json").write_text(json.dumps(spec, indent=1, ensure_ascii=False) + "\n")
     if refused:
         sys.exit(f"{refused} image(s) not downloaded; replace them or decide on the rights yourself")
