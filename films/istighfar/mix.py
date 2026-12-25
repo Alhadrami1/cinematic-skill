@@ -27,7 +27,7 @@ wet=sosfilt(butter(2,[250,3800],'band',fs=SR,output='sos'),fftconvolve(nar,ir/np
 sr,sfx=wavfile.read(SF); sfx=sfx.astype(float)/32768
 e=lambda x,s:np.clip(uniform_filter1d(np.sqrt(np.maximum(uniform_filter1d(x*x,4800),0)),int(s*SR))/.05,0,1)
 duck=1-.50*e(nar,.6)-.0; duck*=1-.72*e(qur,.9)
-bed=sfx*1.25*duck[:,None]; mix=np.stack([narr+qur]*2,1)+bed
+bed=sfx*2.4*duck[:,None]; mix=np.stack([narr+qur]*2,1)+bed
 for n,x in(('stem_narration',narr),('stem_quran',qur),('stem_nature',bed),('premix',mix)): wavfile.write(O/f'{n}.wav',SR,np.clip(x,-1,1).astype(np.float32))
 import re
 p=O/'premix.wav'; r=subprocess.run(['ffmpeg','-i',str(p),'-af','loudnorm=I=-16:TP=-1.5:LRA=14:print_format=json','-f','null','-'],capture_output=True,text=True).stderr; m=json.loads(re.search(r'\{[^{}]*input_i[^{}]*\}',r,re.S)[0])

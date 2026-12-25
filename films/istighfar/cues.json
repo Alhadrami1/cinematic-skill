@@ -1,4 +1,4 @@
 {"_comment":"start second of every spoken line and recitation, and the scene end each must respect. Replace the narration by dropping new files with the same names in the voice folder.",
-"voice":{"s1a":1.0,"s1b":9.7,"s2a":20.7,"s2b":29.5,"s3a":41.0,"s3b":47.4,"s4a":60.8,"s4b":68.4,"s5a":85.8,"s6a":105.8,"s7a":125.7,"s7b":145.4,"s8a":174.9},
+"voice":{"s1a":1.0,"s1b":9.7,"s2a":20.7,"s2b":29.5,"s3a":41.0,"s3b":47.4,"s4a":60.8,"s4b":68.4,"s5a":85.8,"s6a":105.8,"s7a":125.7,"s7b":145.1,"s8a":174.9},
 "quran":{"q29":93.4,"q2":115.6,"q71":137.0,"q21":155.4,"q94a":166.5,"q94b":170.8},
 "scene_end":{"s1":20,"s2":40,"s3":60,"s4":85,"s5":105,"s6":125,"s7":155,"s8":180}}
